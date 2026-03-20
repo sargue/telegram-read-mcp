@@ -213,7 +213,8 @@ class TelegramReader:
         self, chat_id: int, limit: int = 100, query: str | None = None
     ) -> dict:
         """List forum topics. Returns dict with is_forum flag and topics list."""
-        limit = _clamp_limit(limit, 100)
+        # Telegram's GetForumTopicsRequest caps at 100 per request
+        limit = _clamp_limit(min(limit, 100), 100)
 
         try:
             entity = await self._client.get_entity(chat_id)
@@ -238,19 +239,31 @@ class TelegramReader:
         except RPCError as exc:
             raise MCPError(TELEGRAM_ERROR, f"Failed to list topics: {exc}")
 
+        # Build message-id-to-date lookup from the messages returned
+        # alongside topics, so we can populate last_message_at.
+        msg_dates: dict[int, datetime] = {}
+        for m in getattr(result, "messages", []):
+            if m.date:
+                msg_dates[m.id] = m.date.replace(tzinfo=timezone.utc)
+
         topics: list[TopicSummary] = []
         for t in result.topics:
+            # top_message is the ID of the latest message in this topic
+            top_msg_id = getattr(t, "top_message", None)
+            last_message_at = msg_dates.get(top_msg_id) if top_msg_id else None
+
             topics.append(
                 TopicSummary(
                     topic_id=t.id,
                     title=t.title,
                     icon_color=getattr(t, "icon_color", None),
                     icon_emoji_id=getattr(t, "icon_emoji_id", None),
-                    top_message_id=getattr(t, "top_message", None),
+                    top_message_id=top_msg_id,
                     unread_count=getattr(t, "unread_count", None),
                     is_general=bool(getattr(t, "general", False)),
                     is_closed=bool(getattr(t, "closed", False)),
                     is_hidden=bool(getattr(t, "hidden", False)),
+                    last_message_at=last_message_at,
                 )
             )
 
