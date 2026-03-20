@@ -24,6 +24,7 @@ Telegram requires an authenticated user session before the server can read any d
    ```bash
    cp .env.example .env
    # edit .env and set TG_API_ID and TG_API_HASH
+   chmod 600 .env
    ```
 
 2. Run the login script:
@@ -37,6 +38,10 @@ Telegram requires an authenticated user session before the server can read any d
    - **Phone number + code:** Enter your phone number (with country code, e.g. `+34...`). Telegram sends a code to your Telegram app (check the "Telegram" service chat). If you have 2FA enabled, you'll also be prompted for your cloud password.
 
 4. A session file is saved to disk and reused on every subsequent server start. You do not need to log in again unless the session expires or the file is deleted.
+   Restrict it to the current user:
+   ```bash
+   chmod 600 telegram_read_mcp.session*
+   ```
 
 ## Running the Server
 
@@ -119,11 +124,13 @@ To run the server as a system service:
    sudo useradd -r -s /bin/false telegram-mcp
    ```
 
-2. Copy the project to `/opt/telegram-read-mcp`:
+2. Copy only the tracked project files to `/opt/telegram-read-mcp`:
    ```bash
-   sudo cp -r . /opt/telegram-read-mcp
+   sudo mkdir -p /opt/telegram-read-mcp
+   git archive --format=tar HEAD | sudo tar -x -C /opt/telegram-read-mcp
    sudo chown -R telegram-mcp:telegram-mcp /opt/telegram-read-mcp
    ```
+   This avoids copying local-only files such as `.env`, `.venv`, `.git`, and `*.session`.
 
 3. Sync the project environment:
    ```bash
@@ -134,8 +141,11 @@ To run the server as a system service:
 4. Copy your `.env` file and run the first login as the service user:
    ```bash
    sudo cp .env /opt/telegram-read-mcp/.env
+   sudo chown telegram-mcp:telegram-mcp /opt/telegram-read-mcp/.env
+   sudo chmod 600 /opt/telegram-read-mcp/.env
    cd /opt/telegram-read-mcp
    sudo -u telegram-mcp uv run python scripts/first-login.py
+   sudo chmod 600 /opt/telegram-read-mcp/*.session*
    ```
 
 5. Install the systemd unit:

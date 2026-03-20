@@ -6,6 +6,7 @@ After=network.target
 Type=simple
 User=telegram-mcp
 Group=telegram-mcp
+UMask=0077
 WorkingDirectory=/opt/telegram-read-mcp
 ExecStart=/opt/telegram-read-mcp/.venv/bin/python -m telegram_read_mcp.server
 Restart=on-failure
