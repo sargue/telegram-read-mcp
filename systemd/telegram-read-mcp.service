@@ -1,0 +1,25 @@
+[Unit]
+Description=Telegram Read MCP Server
+After=network.target
+
+[Service]
+Type=simple
+User=telegram-mcp
+Group=telegram-mcp
+WorkingDirectory=/opt/telegram-read-mcp
+ExecStart=/opt/telegram-read-mcp/.venv/bin/python -m telegram_read_mcp.server
+Restart=on-failure
+RestartSec=10
+
+# Environment
+EnvironmentFile=/opt/telegram-read-mcp/.env
+
+# Security hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/telegram-read-mcp
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
