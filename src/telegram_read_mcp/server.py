@@ -1,0 +1,258 @@
+"""FastMCP server exposing read-only Telegram tools."""
+
+from __future__ import annotations
+
+import json
+import logging
+import sys
+from contextlib import asynccontextmanager
+
+from fastmcp import FastMCP, Context
+
+from telegram_read_mcp.config import config
+from telegram_read_mcp.errors import MCPError
+from telegram_read_mcp.telegram_client import TelegramReader
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+)
+logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(server):
+    """Initialize and tear down the Telegram client."""
+    config.validate()
+    reader = TelegramReader(config)
+    await reader.connect()
+    try:
+        yield {"reader": reader}
+    finally:
+        await reader.disconnect()
+
+
+mcp = FastMCP(
+    "Telegram Read MCP",
+    instructions="Read-only access to Telegram chats and forum topics",
+    lifespan=lifespan,
+)
+
+
+def _get_reader(ctx: Context) -> TelegramReader:
+    """Extract the TelegramReader from lifespan context."""
+    return ctx.lifespan_context["reader"]
+
+
+def _error_response(exc: MCPError) -> str:
+    """Format an MCPError as JSON string for tool return."""
+    return json.dumps(exc.to_dict())
+
+
+@mcp.tool
+async def list_chats(
+    ctx: Context,
+    include_archived: bool = False,
+    limit: int = 200,
+    query: str | None = None,
+) -> str:
+    """List joined Telegram groups and supergroups.
+
+    Args:
+        include_archived: Include archived chats. Default false.
+        limit: Max chats to return (1-200). Default 200.
+        query: Filter chats by title substring.
+
+    Returns:
+        JSON array of chat objects with id, title, type, is_forum, etc.
+    """
+    try:
+        reader = _get_reader(ctx)
+        chats = await reader.list_chats(include_archived, limit, query)
+        return json.dumps([c.model_dump(mode="json") for c in chats])
+    except MCPError as exc:
+        return _error_response(exc)
+
+
+@mcp.tool
+async def get_chat(ctx: Context, chat_id: int) -> str:
+    """Get metadata for a single Telegram chat.
+
+    Args:
+        chat_id: The Telegram chat ID.
+
+    Returns:
+        JSON object with chat metadata including is_forum flag.
+    """
+    try:
+        reader = _get_reader(ctx)
+        chat = await reader.get_chat(chat_id)
+        return json.dumps(chat.model_dump(mode="json"))
+    except MCPError as exc:
+        return _error_response(exc)
+
+
+@mcp.tool
+async def list_topics(
+    ctx: Context,
+    chat_id: int,
+    limit: int = 100,
+    query: str | None = None,
+) -> str:
+    """List forum topics for a supergroup.
+
+    Returns is_forum=false with empty topics list for non-forum chats.
+
+    Args:
+        chat_id: The forum supergroup chat ID.
+        limit: Max topics to return (1-200). Default 100.
+        query: Filter topics by title substring.
+
+    Returns:
+        JSON object with is_forum flag and topics array.
+    """
+    try:
+        reader = _get_reader(ctx)
+        result = await reader.list_topics(chat_id, limit, query)
+        # Serialize TopicSummary objects in the topics list
+        serialized = {
+            "is_forum": result["is_forum"],
+            "topics": [t.model_dump(mode="json") for t in result["topics"]],
+        }
+        return json.dumps(serialized)
+    except MCPError as exc:
+        return _error_response(exc)
+
+
+@mcp.tool
+async def get_messages(
+    ctx: Context,
+    chat_id: int,
+    limit: int = 50,
+    before_message_id: int | None = None,
+    allow_forum_root: bool = False,
+) -> str:
+    """Read messages from a regular group chat.
+
+    Rejects forum supergroups unless allow_forum_root=true is passed.
+    Use get_topic_messages for forum topic messages.
+
+    Args:
+        chat_id: The chat ID.
+        limit: Max messages to return (1-200). Default 50.
+        before_message_id: Return messages before this ID (for pagination).
+        allow_forum_root: Allow reading from forum supergroup root. Default false.
+
+    Returns:
+        JSON array of message objects.
+    """
+    try:
+        reader = _get_reader(ctx)
+        msgs = await reader.get_messages(chat_id, limit, before_message_id, allow_forum_root)
+        return json.dumps([m.model_dump(mode="json") for m in msgs])
+    except MCPError as exc:
+        return _error_response(exc)
+
+
+@mcp.tool
+async def get_topic_messages(
+    ctx: Context,
+    chat_id: int,
+    topic_id: int,
+    limit: int = 50,
+    before_message_id: int | None = None,
+) -> str:
+    """Read messages from a specific forum topic.
+
+    Topic messages are retrieved using Telegram's thread/reply semantics.
+    The General topic (topic_id=1) uses fallback filtering.
+
+    Args:
+        chat_id: The forum supergroup chat ID.
+        topic_id: The topic ID (from list_topics).
+        limit: Max messages to return (1-200). Default 50.
+        before_message_id: Return messages before this ID (for pagination).
+
+    Returns:
+        JSON array of message objects belonging to the topic.
+    """
+    try:
+        reader = _get_reader(ctx)
+        msgs = await reader.get_topic_messages(chat_id, topic_id, limit, before_message_id)
+        return json.dumps([m.model_dump(mode="json") for m in msgs])
+    except MCPError as exc:
+        return _error_response(exc)
+
+
+@mcp.tool
+async def search_messages(
+    ctx: Context,
+    chat_id: int,
+    query: str,
+    limit: int = 50,
+) -> str:
+    """Search messages in a chat using Telegram server-side search.
+
+    Args:
+        chat_id: The chat ID to search in.
+        query: Search query string.
+        limit: Max results (1-200). Default 50.
+
+    Returns:
+        JSON array of matching message objects.
+    """
+    try:
+        reader = _get_reader(ctx)
+        msgs = await reader.search_messages(chat_id, query, limit)
+        return json.dumps([m.model_dump(mode="json") for m in msgs])
+    except MCPError as exc:
+        return _error_response(exc)
+
+
+@mcp.tool
+async def search_topic_messages(
+    ctx: Context,
+    chat_id: int,
+    topic_id: int,
+    query: str,
+    limit: int = 50,
+) -> str:
+    """Search messages within a specific forum topic.
+
+    Uses client-side filtering since Telegram doesn't support combined
+    search + thread filtering. May be slower for large topics.
+
+    Args:
+        chat_id: The forum supergroup chat ID.
+        topic_id: The topic ID to search within.
+        query: Search query string.
+        limit: Max results (1-200). Default 50.
+
+    Returns:
+        JSON array of matching message objects from the topic.
+    """
+    try:
+        reader = _get_reader(ctx)
+        msgs = await reader.search_topic_messages(chat_id, topic_id, query, limit)
+        return json.dumps([m.model_dump(mode="json") for m in msgs])
+    except MCPError as exc:
+        return _error_response(exc)
+
+
+def main():
+    """Entry point for the MCP server."""
+    config.validate()
+    transport = "stdio" if "--stdio" in sys.argv else "http"
+    if transport == "http":
+        logger.info(
+            "Starting Telegram Read MCP on %s:%d",
+            config.mcp_host, config.mcp_port,
+        )
+        mcp.run(transport="http", host=config.mcp_host, port=config.mcp_port)
+    else:
+        logger.info("Starting Telegram Read MCP in stdio mode")
+        mcp.run(transport="stdio")
+
+
+if __name__ == "__main__":
+    main()
