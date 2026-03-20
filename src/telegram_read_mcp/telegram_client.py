@@ -225,10 +225,10 @@ class TelegramReader:
             return {"is_forum": False, "topics": []}
 
         try:
-            input_channel = await self._client.get_input_entity(chat_id)
+            input_peer = await self._client.get_input_entity(chat_id)
             result = await self._client(
                 GetForumTopicsRequest(
-                    channel=input_channel,
+                    peer=input_peer,
                     offset_date=None,
                     offset_id=0,
                     offset_topic=0,
