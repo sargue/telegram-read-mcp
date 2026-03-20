@@ -7,6 +7,7 @@ name = "telegram-read-mcp"
 version = "0.1.0"
 description = "Read-only Telegram MCP server using Telethon"
 requires-python = ">=3.12"
+license = "MIT"
 dependencies = [
     "telethon>=1.42",
     "fastmcp>=2.0",
