@@ -8,4 +8,4 @@ PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
 
 cd "$PROJECT_DIR"
 
-exec python -m telegram_read_mcp.server --stdio
+exec uv run python -m telegram_read_mcp.server --stdio

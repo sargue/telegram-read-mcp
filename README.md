@@ -5,6 +5,7 @@ A minimal read-only MCP server that exposes Telegram chat and forum-topic readin
 ## Prerequisites
 
 - Python 3.12+
+- `uv` installed locally
 - Telegram API credentials from https://my.telegram.org (API ID and API hash)
 
 ## Installation
@@ -12,9 +13,7 @@ A minimal read-only MCP server that exposes Telegram chat and forum-topic readin
 ```bash
 git clone <repo>
 cd telegram-read-mcp
-python -m venv .venv
-source .venv/bin/activate
-pip install -e .
+uv sync
 ```
 
 ## First Login
@@ -29,7 +28,7 @@ Telegram requires an authenticated user session before the server can read any d
 
 2. Run the login script:
    ```bash
-   python scripts/first-login.py
+   uv run python scripts/first-login.py
    ```
 
 3. Choose a login method:
@@ -45,14 +44,14 @@ Telegram requires an authenticated user session before the server can read any d
 ```bash
 scripts/run-http.sh
 # or
-python -m telegram_read_mcp.server
+uv run telegram-read-mcp
 ```
 
 **Stdio mode (for MCP clients that speak stdio):**
 ```bash
 scripts/run-stdio.sh
 # or
-python -m telegram_read_mcp.server --stdio
+uv run python -m telegram_read_mcp.server --stdio
 ```
 
 The HTTP server listens at `http://127.0.0.1:8765/mcp` by default. The host and port are configurable via environment variables (see Configuration).
@@ -126,16 +125,17 @@ To run the server as a system service:
    sudo chown -R telegram-mcp:telegram-mcp /opt/telegram-read-mcp
    ```
 
-3. Set up the virtual environment and install:
+3. Sync the project environment:
    ```bash
-   sudo -u telegram-mcp python3.12 -m venv /opt/telegram-read-mcp/.venv
-   sudo -u telegram-mcp /opt/telegram-read-mcp/.venv/bin/pip install -e /opt/telegram-read-mcp
+   cd /opt/telegram-read-mcp
+   sudo -u telegram-mcp uv sync --frozen
    ```
 
 4. Copy your `.env` file and run the first login as the service user:
    ```bash
    sudo cp .env /opt/telegram-read-mcp/.env
-   sudo -u telegram-mcp /opt/telegram-read-mcp/.venv/bin/python /opt/telegram-read-mcp/scripts/first-login.py
+   cd /opt/telegram-read-mcp
+   sudo -u telegram-mcp uv run python scripts/first-login.py
    ```
 
 5. Install the systemd unit:
@@ -150,3 +150,9 @@ To run the server as a system service:
    ```
 
 Check status with `sudo systemctl status telegram-read-mcp` and follow logs with `journalctl -u telegram-read-mcp -f`.
+
+## uv Notes
+
+- `uv sync` creates and maintains the local `.venv` for this project.
+- `uv.lock` should be committed so deploys can use `uv sync --frozen`.
+- `uvx` is not the primary deployment path here. The server uses a project-local environment because it depends on a persistent session file and is intended to run as a long-lived service.

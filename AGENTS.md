@@ -4,15 +4,13 @@
 Core code lives in `src/telegram_read_mcp/`. Keep transport and tool registration in `server.py`, Telegram API access in `telegram_client.py`, shared schemas in `models.py`, configuration in `config.py`, and structured failures in `errors.py`. Helper entrypoints live in `scripts/` (`first-login.py`, `run-http.sh`, `run-stdio.sh`). Deployment assets are in `systemd/`. Use `.env.example` as the template for local configuration; do not commit real credentials or `.session` files.
 
 ## Build, Test, and Development Commands
-Create a local environment and install the package in editable mode:
+Create a local environment with `uv` and sync dependencies:
 
 ```bash
-python -m venv .venv
-source .venv/bin/activate
-pip install -e .
+uv sync
 ```
 
-Run the one-time Telegram login flow with `python scripts/first-login.py`. Start the server in HTTP mode with `scripts/run-http.sh` or in stdio mode with `scripts/run-stdio.sh`. The packaged entrypoint is `telegram-read-mcp`; `python -m telegram_read_mcp.server --stdio` is the equivalent direct module command.
+Run the one-time Telegram login flow with `uv run python scripts/first-login.py`. Start the server in HTTP mode with `scripts/run-http.sh` or in stdio mode with `scripts/run-stdio.sh`. The packaged entrypoint is `telegram-read-mcp`; `uv run python -m telegram_read_mcp.server --stdio` is the equivalent direct module command.
 
 ## Coding Style & Naming Conventions
 Follow the existing Python style: 4-space indentation, `snake_case` for modules/functions, `PascalCase` for classes, and explicit type hints on public functions. Keep imports grouped as standard library, third-party, then local package imports. Match the current style of short docstrings and straightforward control flow. No formatter or linter config is committed yet, so keep changes PEP 8 aligned and consistent with nearby files.

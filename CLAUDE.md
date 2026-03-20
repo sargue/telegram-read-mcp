@@ -9,20 +9,22 @@ A read-only Telegram MCP server using Telethon (user sessions) and FastMCP (Stre
 ## Commands
 
 ```bash
-# Install
-pip install -e .
+# Install / sync project environment
+uv sync
 
 # Run server (HTTP on 127.0.0.1:8765/mcp)
-python -m telegram_read_mcp.server
+uv run telegram-read-mcp
 
 # Run server (stdio for direct MCP client integration)
-python -m telegram_read_mcp.server --stdio
+uv run python -m telegram_read_mcp.server --stdio
 
 # First-time login (creates .session file)
-python scripts/first-login.py
+uv run python scripts/first-login.py
 ```
 
 No test suite exists — validation is manual against a live Telegram account.
+
+`uv.lock` should be committed. Use `uv sync --frozen` for reproducible deploys. `uvx` is not the primary runtime path for this repo; use the project-local environment instead.
 
 ## Architecture
 
