@@ -13,6 +13,7 @@ dependencies = [
     "pydantic>=2.12",
     "python-dotenv>=1.0",
     "cryptg>=0.4",
+    "qrcode>=7.0",
 ]
 
 [project.scripts]

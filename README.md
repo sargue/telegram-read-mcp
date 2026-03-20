@@ -32,7 +32,10 @@ Telegram requires an authenticated user session before the server can read any d
    python scripts/first-login.py
    ```
 
-3. Follow the prompts — enter your phone number and the verification code Telegram sends you.
+3. Choose a login method:
+
+   - **QR code (recommended):** The script displays a QR code in your terminal. On your phone, go to **Telegram > Settings > Devices > Link Desktop Device** and scan it. This is the most reliable method.
+   - **Phone number + code:** Enter your phone number (with country code, e.g. `+34...`). Telegram sends a code to your Telegram app (check the "Telegram" service chat). If you have 2FA enabled, you'll also be prompted for your cloud password.
 
 4. A session file is saved to disk and reused on every subsequent server start. You do not need to log in again unless the session expires or the file is deleted.
 
