@@ -1,25 +1,47 @@
-# Repository Guidelines
+# AGENTS.md
 
-## Project Structure & Module Organization
-Core code lives in `src/telegram_read_mcp/`. Keep transport and tool registration in `server.py`, Telegram API access in `telegram_client.py`, shared schemas in `models.py`, configuration in `config.py`, and structured failures in `errors.py`. Helper entrypoints live in `scripts/` (`first-login.py`, `run-http.sh`, `run-stdio.sh`). Deployment assets are in `systemd/`. Use `.env.example` as the template for local configuration; do not commit real credentials or `.session` files.
+Read-only Telegram MCP server: Telethon (user session) behind FastMCP, exposing 7 tools for reading chats and forum topics. `scripts/` holds the login script and run wrappers, and `systemd/` holds the deployment unit.
 
-## Build, Test, and Development Commands
-Create a local environment with `uv` and sync dependencies:
+## Hard constraints
+
+- Strictly read-only. Never add Telegram calls that change state (send, edit, delete, mark as read, join/leave) without explicit approval.
+- Keep `MCP_HOST` on loopback: the HTTP transport has no auth and no TLS.
+- `.env` and `*.session` files are credentials (a session file grants full account access). Never commit, print, or copy them.
+
+## Commands
 
 ```bash
-uv sync
+uv sync                                            # commit uv.lock after dependency changes
+uv run telegram-read-mcp                           # HTTP on 127.0.0.1:8765/mcp
+uv run python -m telegram_read_mcp.server --stdio  # stdio
 ```
 
-Run the one-time Telegram login flow with `uv run python scripts/first-login.py`. Start the server in HTTP mode with `scripts/run-http.sh` or in stdio mode with `scripts/run-stdio.sh`. The packaged entrypoint is `telegram-read-mcp`; `uv run python -m telegram_read_mcp.server --stdio` is the equivalent direct module command.
+## Verifying changes
 
-## Coding Style & Naming Conventions
-Follow the existing Python style: 4-space indentation, `snake_case` for modules/functions, `PascalCase` for classes, and explicit type hints on public functions. Keep imports grouped as standard library, third-party, then local package imports. Match the current style of short docstrings and straightforward control flow. No formatter or linter config is committed yet, so keep changes PEP 8 aligned and consistent with nearby files.
+There is no test suite. Running the server needs `.env` credentials and an authorized session file. `scripts/first-login.py` creates the session, but it is interactive (QR scan or phone code), so ask the user to run it. Without a session, this offline check imports everything and lists the registered tools:
 
-## Testing Guidelines
-There is no committed automated test suite or coverage gate yet. For now, validate changes manually by running the login script, starting the server, and exercising the affected MCP tools. If you add tests, place them under `tests/` and name files `test_<feature>.py`. Prioritize coverage around pagination, forum-topic edge cases, and error handling.
+```bash
+uv run python -c "import asyncio; from telegram_read_mcp.server import mcp; print(sorted(t.name for t in asyncio.run(mcp.list_tools())))"
+```
 
-## Commit & Pull Request Guidelines
-Recent history uses Conventional Commits such as `feat:`, `fix:`, and `docs:`; continue that format. Keep commits focused and explain behavior changes, not implementation trivia. Pull requests should include a short problem statement, a summary of user-visible changes, any required `.env` or deployment updates, and the manual verification steps you ran. For protocol changes, include example tool inputs or outputs.
+`.env` and the session file (`TG_SESSION_PATH`, default `telegram_read_mcp`) are resolved relative to the working directory, so run from the repo root.
 
-## Security & Architecture Notes
-This server is intentionally read-only. Do not add message sending or other mutating Telegram operations without explicit approval. Keep `MCP_HOST` on loopback unless you are also adding authentication and transport security.
+If you add tests, put them in `tests/test_<feature>.py`. Start with pagination, forum-topic edge cases, and error handling.
+
+## Conventions
+
+- All Telethon calls live in `TelegramReader` (`telegram_client.py`). Tools in `server.py` are thin wrappers.
+- Tools return a JSON string and don't raise for expected failures. The reader raises `MCPError(code, message)`, and the tool catches it and returns `{"error": code, "message": message}`. Serialize models with `model_dump(mode="json")`.
+- `uv.lock` pins FastMCP 3.x even though `pyproject.toml` allows `>=2.0`. Write against the 3.x API.
+- No formatter or linter is configured. Match the style of nearby code and don't reformat unrelated lines.
+- Conventional Commits (`feat:`, `fix:`, `docs:`, `build:`), one focused change per commit. PR descriptions list user-visible changes, any `.env` or deployment changes, and the manual verification done. For tool changes, include example inputs and outputs.
+
+## Forum topic semantics
+
+- A forum is one supergroup chat. Its topics are threads inside it, not separate chats. `topic_id` comes from `list_topics`.
+- `get_messages` rejects forum chats (`FORUM_ROOT_REJECTED`) unless `allow_forum_root=true`. Topic reads go through `get_topic_messages`.
+- Primary path: `iter_messages(entity, reply_to=topic_id)`, which becomes Telegram's `GetRepliesRequest`.
+- Fallback: only an `RPCError` from the primary path triggers it (this is the expected case for the General topic, id=1). The fallback scans recent chat messages and filters them client-side, up to `MAX_SCAN` (5000), so results can be incomplete. An empty primary result does not trigger it, whatever the method docstring says.
+- Client-side topic membership: `reply_to_top_id` if set, otherwise `reply_to_msg_id` (a direct reply to the topic root). For General, a message with no `reply_to` also belongs to the topic.
+- `search_topic_messages` runs a server-side `search=` over the whole chat, then applies the same client-side topic filter, capped at `MAX_SCAN`.
+- Topics are listed with `telethon.tl.functions.messages.GetForumTopicsRequest(peer=...)`. The old `channels` variant with `channel=` no longer exists in Telethon 1.42. Telegram returns at most 100 topics per request.
