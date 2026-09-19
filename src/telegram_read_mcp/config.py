@@ -20,6 +20,10 @@ class Config:
         )
         self.mcp_host: str = os.environ.get("MCP_HOST", "127.0.0.1")
         self.mcp_port: int = int(os.environ.get("MCP_PORT", "8765"))
+        # Opt-in: the only setting that exposes a state-changing tool.
+        self.allow_mark_read: bool = os.environ.get(
+            "TG_ALLOW_MARK_READ", ""
+        ).strip().lower() in ("1", "true", "yes")
 
     def validate(self) -> None:
         """Raise if config is invalid."""

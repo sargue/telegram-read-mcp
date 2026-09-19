@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "telegram-read-mcp"
 version = "0.1.0"
-description = "Read-only Telegram MCP server using Telethon"
+description = "Read-only Telegram MCP server using Telethon, with opt-in mark-as-read"
 requires-python = ">=3.12"
 license = "MIT"
 dependencies = [

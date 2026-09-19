@@ -1,4 +1,4 @@
-"""Thin Telethon wrapper for read-only Telegram access."""
+"""Thin Telethon wrapper for Telegram reads and the opt-in mark-as-read."""
 
 from __future__ import annotations
 
@@ -12,8 +12,13 @@ from telethon.tl.types import (
     User,
     MessageService,
     PeerChannel,
+    ForumTopic,
 )
-from telethon.tl.functions.messages import GetForumTopicsRequest
+from telethon.tl.functions.messages import (
+    GetForumTopicsRequest,
+    GetForumTopicsByIDRequest,
+    ReadDiscussionRequest,
+)
 from telethon.errors import (
     ChatIdInvalidError,
     ChannelPrivateError,
@@ -30,13 +35,22 @@ from telegram_read_mcp.errors import (
     TELEGRAM_AUTH_REQUIRED,
     INVALID_LIMIT,
     FORUM_ROOT_REJECTED,
+    INVALID_MESSAGE_ID,
 )
-from telegram_read_mcp.models import ChatSummary, TopicSummary, MessageSummary
+from telegram_read_mcp.models import (
+    ChatSummary,
+    TopicSummary,
+    MessageSummary,
+    MarkReadResult,
+    ReadMark,
+    ReadFailure,
+)
 
 logger = logging.getLogger(__name__)
 
 MAX_LIMIT = 200
 MAX_SCAN = 5000  # Safety cap for client-side filtered iterations
+MAX_TOPIC_PAGES = 50  # Safety cap when paging all forum topics (100 per page)
 
 
 def _clamp_limit(limit: int, default: int = 50) -> int:
@@ -123,7 +137,11 @@ def _build_message(msg, chat_id: int, topic_id: int | None = None) -> MessageSum
 
 
 class TelegramReader:
-    """Read-only Telegram client wrapper."""
+    """Telegram client wrapper.
+
+    Read-only except for mark_read, which the server only exposes when
+    TG_ALLOW_MARK_READ is enabled.
+    """
 
     def __init__(self, cfg: Config) -> None:
         self._client = TelegramClient(
@@ -465,3 +483,175 @@ class TelegramReader:
                 break
 
         return messages
+
+    async def mark_read(
+        self,
+        chat_id: int,
+        topic_id: int | None = None,
+        max_message_id: int | None = None,
+    ) -> MarkReadResult:
+        """Mark a chat, one forum topic, or every forum topic as read.
+
+        This is the only method that changes Telegram state. It mirrors
+        Telegram Desktop:
+        - Non-forum chat: ReadHistory up to the latest message.
+        - Forum with topic_id: ReadDiscussion for that topic (General is id=1).
+        - Forum without topic_id: ReadDiscussion for every topic with unread
+          messages. Per-topic failures are collected, not raised.
+
+        max_message_id caps the read position, so messages that arrived after
+        the caller last looked stay unread.
+        """
+        if max_message_id is not None and max_message_id < 1:
+            raise MCPError(
+                INVALID_MESSAGE_ID,
+                f"max_message_id must be positive, got {max_message_id}",
+            )
+
+        try:
+            entity = await self._client.get_entity(chat_id)
+        except (ChatIdInvalidError, ChannelPrivateError, ValueError) as exc:
+            raise MCPError(CHAT_NOT_FOUND, f"Chat {chat_id} not found: {exc}")
+
+        def cap(msg_id: int) -> int:
+            if max_message_id is None:
+                return msg_id
+            return min(msg_id, max_message_id)
+
+        if not _is_forum(entity):
+            if topic_id is not None:
+                raise MCPError(
+                    NOT_A_FORUM, f"Chat {chat_id} is not a forum supergroup."
+                )
+            try:
+                latest = await self._client.get_messages(entity, limit=1)
+                if not latest:
+                    return MarkReadResult(chat_id=chat_id, is_forum=False)
+                read_max_id = cap(latest[0].id)
+                await self._client.send_read_acknowledge(entity, max_id=read_max_id)
+            except RPCError as exc:
+                raise MCPError(
+                    TELEGRAM_ERROR, f"Failed to mark chat {chat_id} as read: {exc}"
+                )
+            return MarkReadResult(
+                chat_id=chat_id,
+                is_forum=False,
+                marked=[ReadMark(read_max_id=read_max_id)],
+            )
+
+        input_peer = await self._client.get_input_entity(entity)
+
+        if topic_id is not None:
+            try:
+                result = await self._client(
+                    GetForumTopicsByIDRequest(peer=input_peer, topics=[topic_id])
+                )
+            except RPCError as exc:
+                raise MCPError(TELEGRAM_ERROR, f"Failed to get topic {topic_id}: {exc}")
+            topic = next(
+                (
+                    t for t in result.topics
+                    if isinstance(t, ForumTopic) and t.id == topic_id
+                ),
+                None,
+            )
+            if topic is None:
+                raise MCPError(
+                    TOPIC_NOT_FOUND, f"Topic {topic_id} not found in chat {chat_id}."
+                )
+            read_max_id = cap(topic.top_message)
+            try:
+                await self._client(
+                    ReadDiscussionRequest(
+                        peer=input_peer, msg_id=topic_id, read_max_id=read_max_id
+                    )
+                )
+            except RPCError as exc:
+                raise MCPError(
+                    TELEGRAM_ERROR, f"Failed to mark topic {topic_id} as read: {exc}"
+                )
+            return MarkReadResult(
+                chat_id=chat_id,
+                is_forum=True,
+                marked=[ReadMark(topic_id=topic_id, read_max_id=read_max_id)],
+            )
+
+        try:
+            topics = await self._list_all_topics(input_peer)
+        except RPCError as exc:
+            raise MCPError(TELEGRAM_ERROR, f"Failed to list topics: {exc}")
+
+        marked: list[ReadMark] = []
+        failed: list[ReadFailure] = []
+        for topic in topics:
+            read_max_id = cap(topic.top_message)
+            if not topic.unread_count or read_max_id <= topic.read_inbox_max_id:
+                continue
+            try:
+                await self._client(
+                    ReadDiscussionRequest(
+                        peer=input_peer, msg_id=topic.id, read_max_id=read_max_id
+                    )
+                )
+            except RPCError as exc:
+                logger.warning(
+                    "Failed to mark topic %d in chat %d as read: %s",
+                    topic.id, chat_id, exc,
+                )
+                failed.append(ReadFailure(topic_id=topic.id, message=str(exc)))
+                continue
+            marked.append(ReadMark(topic_id=topic.id, read_max_id=read_max_id))
+
+        return MarkReadResult(
+            chat_id=chat_id, is_forum=True, marked=marked, failed=failed
+        )
+
+    async def _list_all_topics(self, input_peer) -> list[ForumTopic]:
+        """Fetch every topic in a forum, paging GetForumTopicsRequest.
+
+        Offsets follow Telegram Desktop: the last topic's id plus the id and
+        date of its latest message. Deleted topics are skipped. Stops after
+        MAX_TOPIC_PAGES pages.
+        """
+        topics: list[ForumTopic] = []
+        seen: set[int] = set()
+        offset_date = None
+        offset_id = 0
+        offset_topic = 0
+
+        for _ in range(MAX_TOPIC_PAGES):
+            result = await self._client(
+                GetForumTopicsRequest(
+                    peer=input_peer,
+                    offset_date=offset_date,
+                    offset_id=offset_id,
+                    offset_topic=offset_topic,
+                    limit=100,
+                )
+            )
+            new_topics = [t for t in result.topics if t.id not in seen]
+            if not new_topics:
+                break
+            for t in new_topics:
+                seen.add(t.id)
+                if isinstance(t, ForumTopic):
+                    topics.append(t)
+            if len(seen) >= result.count:
+                break
+
+            msg_dates = {
+                m.id: m.date for m in result.messages if getattr(m, "date", None)
+            }
+            last = result.topics[-1]
+            offset_topic = last.id
+            last_msg_id = getattr(last, "top_message", None)
+            if last_msg_id in msg_dates:
+                offset_id = last_msg_id
+                offset_date = msg_dates[last_msg_id]
+        else:
+            logger.warning(
+                "Stopped listing forum topics after %d pages (%d topics)",
+                MAX_TOPIC_PAGES, len(seen),
+            )
+
+        return topics

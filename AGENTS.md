@@ -1,10 +1,10 @@
 # AGENTS.md
 
-Read-only Telegram MCP server: Telethon (user session) behind FastMCP, exposing 7 tools for reading chats and forum topics. `scripts/` holds the login script and run wrappers, and `systemd/` holds the deployment unit.
+Read-only Telegram MCP server: Telethon (user session) behind FastMCP, exposing 7 tools for reading chats and forum topics, plus an opt-in `mark_read` tool. `scripts/` holds the login script and run wrappers, and `systemd/` holds the deployment unit.
 
 ## Hard constraints
 
-- Strictly read-only. Never add Telegram calls that change state (send, edit, delete, mark as read, join/leave) without explicit approval.
+- Read-only by default. The single approved exception is `mark_read` (`TelegramReader.mark_read`), which `server.py` registers only when `TG_ALLOW_MARK_READ` is true. Never add other Telegram calls that change state (send, edit, delete, react, join/leave), or register a state-changing tool unconditionally, without explicit approval.
 - Keep `MCP_HOST` on loopback: the HTTP transport has no auth and no TLS.
 - `.env` and `*.session` files are credentials (a session file grants full account access). Never commit, print, or copy them.
 
@@ -44,4 +44,5 @@ If you add tests, put them in `tests/test_<feature>.py`. Start with pagination, 
 - Fallback: only an `RPCError` from the primary path triggers it (this is the expected case for the General topic, id=1). The fallback scans recent chat messages and filters them client-side, up to `MAX_SCAN` (5000), so results can be incomplete. An empty primary result does not trigger it, whatever the method docstring says.
 - Client-side topic membership: `reply_to_top_id` if set, otherwise `reply_to_msg_id` (a direct reply to the topic root). For General, a message with no `reply_to` also belongs to the topic.
 - `search_topic_messages` runs a server-side `search=` over the whole chat, then applies the same client-side topic filter, capped at `MAX_SCAN`.
-- Topics are listed with `telethon.tl.functions.messages.GetForumTopicsRequest(peer=...)`. The old `channels` variant with `channel=` no longer exists in Telethon 1.42. Telegram returns at most 100 topics per request.
+- Mark as read mirrors Telegram Desktop. For a non-forum chat it calls `send_read_acknowledge` (ReadHistory). For a forum it calls `messages.ReadDiscussionRequest(peer, msg_id=topic_id, read_max_id=top_message)` for one topic, or for every topic with `unread_count > 0` when no `topic_id` is given. The General topic uses the same call with `msg_id=1`. Telegram Desktop marks a whole forum read the same way, topic by topic, so there is no single call for it.
+- Topics are listed with `telethon.tl.functions.messages.GetForumTopicsRequest(peer=...)`. The old `channels` variant with `channel=` no longer exists in Telethon 1.42. Telegram returns at most 100 topics per request. `list_topics` returns one page. `_list_all_topics` pages with the last topic's id plus the id and date of its `top_message`, as Telegram Desktop does.

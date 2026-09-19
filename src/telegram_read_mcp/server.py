@@ -1,4 +1,4 @@
-"""FastMCP server exposing read-only Telegram tools."""
+"""FastMCP server exposing read-only Telegram tools, plus an opt-in mark_read."""
 
 from __future__ import annotations
 
@@ -34,7 +34,11 @@ async def lifespan(server):
 
 mcp = FastMCP(
     "Telegram Read MCP",
-    instructions="Read-only access to Telegram chats and forum topics",
+    instructions=(
+        "Read access to Telegram chats and forum topics, plus marking them as read"
+        if config.allow_mark_read
+        else "Read-only access to Telegram chats and forum topics"
+    ),
     lifespan=lifespan,
 )
 
@@ -239,9 +243,58 @@ async def search_topic_messages(
         return _error_response(exc)
 
 
+async def mark_read(
+    ctx: Context,
+    chat_id: int,
+    topic_id: int | None = None,
+    max_message_id: int | None = None,
+) -> str:
+    """Mark a chat or forum topics as read. This changes Telegram state.
+
+    - Regular group: marks the whole chat as read. Omit topic_id.
+    - Forum with topic_id: marks that topic as read (General is topic_id=1).
+    - Forum without topic_id: marks every topic with unread messages as read.
+
+    In small groups, senders can see that you have read their messages.
+
+    Args:
+        chat_id: The chat ID.
+        topic_id: Forum topic to mark as read (from list_topics). Omit to
+            mark the whole chat.
+        max_message_id: Only mark messages up to and including this ID.
+            Pass the newest message ID you actually read so messages that
+            arrived since stay unread. Default: everything.
+
+    Returns:
+        JSON object with chat_id, is_forum, marked (topic_id and read_max_id
+        for each chat or topic marked) and failed (topics that could not be
+        marked, with the Telegram error).
+    """
+    try:
+        reader = _get_reader(ctx)
+        result = await reader.mark_read(chat_id, topic_id, max_message_id)
+        return json.dumps(result.model_dump(mode="json"))
+    except MCPError as exc:
+        return _error_response(exc)
+
+
+# The only state-changing tool, so it is registered only on explicit opt-in.
+if config.allow_mark_read:
+    mcp.tool(
+        mark_read,
+        annotations={
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": True,
+        },
+    )
+
+
 def main():
     """Entry point for the MCP server."""
     config.validate()
+    if config.allow_mark_read:
+        logger.info("TG_ALLOW_MARK_READ is on: the mark_read tool is enabled")
     transport = "stdio" if "--stdio" in sys.argv else "http"
     if transport == "http":
         logger.info(

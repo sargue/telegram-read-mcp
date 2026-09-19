@@ -1,6 +1,6 @@
 # telegram-read-mcp
 
-A minimal read-only MCP server that exposes Telegram chat and forum-topic reading via Streamable HTTP. It uses Telethon user sessions to authenticate with Telegram's API and FastMCP to serve tools over the Model Context Protocol. The server is intentionally read-only — it never sends messages or modifies any Telegram data.
+A minimal read-only MCP server that exposes Telegram chat and forum-topic reading via Streamable HTTP. It uses Telethon user sessions to authenticate with Telegram's API and FastMCP to serve tools over the Model Context Protocol. The server is read-only by default — it never sends messages or modifies any Telegram data. The one exception is an opt-in `mark_read` tool, which is only available when you set `TG_ALLOW_MARK_READ=true` (see [Marking Chats as Read](#marking-chats-as-read)).
 
 ## Prerequisites
 
@@ -72,6 +72,7 @@ The HTTP server listens at `http://127.0.0.1:8765/mcp` by default. The host and 
 | `get_topic_messages` | `chat_id, topic_id, limit=50, before_message_id=null` | Read messages from a specific forum topic |
 | `search_messages` | `chat_id, query, limit=50` | Server-side full-text search within a chat |
 | `search_topic_messages` | `chat_id, topic_id, query, limit=50` | Search within a specific forum topic (client-side filtered) |
+| `mark_read` | `chat_id, topic_id=null, max_message_id=null` | Mark a chat, one forum topic, or all forum topics as read. **Opt-in:** only registered when `TG_ALLOW_MARK_READ=true` |
 
 ## Topic Semantics
 
@@ -91,6 +92,42 @@ Understanding how Telegram forum topics map to the API is important for using th
 
 **`get_messages` rejects forum supergroups by default.** Calling `get_messages` on a forum chat returns an error to prevent accidentally reading the unstructured root stream. Pass `allow_forum_root=true` to override this and read messages from the forum root anyway.
 
+## Marking Chats as Read
+
+`mark_read` is the only tool that changes Telegram state, so it is off by default. Set `TG_ALLOW_MARK_READ=true` in `.env` and restart the server to register it. The tool is annotated as not read-only, so MCP clients that ask before non-read-only calls will prompt for it.
+
+What it marks depends on the chat and on `topic_id`:
+
+| Chat | `topic_id` | Effect | Telegram method |
+|------|-----------|--------|-----------------|
+| Regular group | omitted | Whole chat read up to the latest message | `channels.readHistory` / `messages.readHistory` |
+| Forum | set | That topic read up to its latest message (General is `topic_id=1`) | `messages.readDiscussion` |
+| Forum | omitted | Every topic with unread messages | `messages.readDiscussion` per topic |
+
+This matches what Telegram Desktop does for "Mark as read". Passing `topic_id` for a non-forum chat returns `NOT_A_FORUM`.
+
+**`max_message_id` avoids marking messages you haven't seen.** Messages can arrive between reading a chat and marking it read. Pass the newest message ID you actually read, and only messages up to and including that ID are marked. In "all topics" mode the cap applies to every topic.
+
+**Partial failures in "all topics" mode.** Each topic is a separate request. If one fails, the rest are still marked and the failure is listed in `failed`. The tool makes no separate calls to clear mention or reaction badges.
+
+**Read receipts.** In small groups, senders can see that you have read their messages.
+
+Example result for a forum with no `topic_id`:
+
+```json
+{
+  "chat_id": -1001234567890,
+  "is_forum": true,
+  "marked": [
+    {"topic_id": 1, "read_max_id": 48211},
+    {"topic_id": 1873, "read_max_id": 48207}
+  ],
+  "failed": []
+}
+```
+
+For a regular group, `marked` has one entry with `topic_id: null`. It is empty if the chat has no messages or all topics are already read.
+
 ## Error Codes
 
 | Code | Meaning |
@@ -102,6 +139,7 @@ Understanding how Telegram forum topics map to the API is important for using th
 | `TELEGRAM_ERROR` | An error was returned by the Telegram API |
 | `TELEGRAM_AUTH_REQUIRED` | The session is not authorized — run `first-login.py` |
 | `FORUM_ROOT_REJECTED` | Tried to read a forum chat with `get_messages` without setting `allow_forum_root=true` |
+| `INVALID_MESSAGE_ID` | `max_message_id` passed to `mark_read` is not a positive message ID |
 
 ## Configuration
 
@@ -114,6 +152,7 @@ All configuration is via environment variables, typically stored in `.env`.
 | `TG_SESSION_PATH` | No | `telegram_read_mcp` | Path to the session file, without the `.session` extension |
 | `MCP_HOST` | No | `127.0.0.1` | Address the HTTP server binds to |
 | `MCP_PORT` | No | `8765` | Port the HTTP server listens on |
+| `TG_ALLOW_MARK_READ` | No | `false` | Set to `true` to register the `mark_read` tool, the only tool that changes Telegram state |
 
 ## Systemd Deployment
 

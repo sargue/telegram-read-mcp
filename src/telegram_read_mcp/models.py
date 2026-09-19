@@ -48,3 +48,23 @@ class MessageSummary(BaseModel):
     reply_to_message_id: int | None = None
     reply_to_top_id: int | None = None
     is_service: bool = False
+
+
+class ReadMark(BaseModel):
+    """A chat or forum topic marked as read up to read_max_id."""
+    topic_id: int | None = None  # None for a non-forum chat
+    read_max_id: int
+
+
+class ReadFailure(BaseModel):
+    """A forum topic that could not be marked as read."""
+    topic_id: int
+    message: str
+
+
+class MarkReadResult(BaseModel):
+    """Outcome of a mark_read call."""
+    chat_id: int
+    is_forum: bool
+    marked: list[ReadMark] = []
+    failed: list[ReadFailure] = []
