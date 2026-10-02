@@ -7,3 +7,4 @@ build/
 *.session
 *.session-journal
 .env
+.pytest_cache/

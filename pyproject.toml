@@ -19,3 +19,12 @@ dependencies = [
 
 [project.scripts]
 telegram-read-mcp = "telegram_read_mcp.server:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.1.1",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["tests"]
