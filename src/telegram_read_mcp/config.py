@@ -24,6 +24,17 @@ class Config:
         self.allow_mark_read: bool = os.environ.get(
             "TG_ALLOW_MARK_READ", ""
         ).strip().lower() in ("1", "true", "yes")
+        # Directory for get_message_image. Empty disables the tool.
+        self.image_dir: str = os.environ.get("TG_IMAGE_DIR", "").strip()
+        self.image_ttl_seconds: int = int(os.environ.get("TG_IMAGE_TTL_SECONDS", "3600"))
+        self.image_max_bytes: int = int(os.environ.get("TG_IMAGE_MAX_BYTES", "10485760"))
+        self.image_dir_max_bytes: int = int(
+            os.environ.get("TG_IMAGE_DIR_MAX_BYTES", "268435456")
+        )
+        self.image_max_concurrent: int = int(os.environ.get("TG_IMAGE_MAX_CONCURRENT", "2"))
+        self.image_rate_per_minute: int = int(
+            os.environ.get("TG_IMAGE_RATE_PER_MINUTE", "30")
+        )
 
     def validate(self) -> None:
         """Raise if config is invalid."""
@@ -32,6 +43,17 @@ class Config:
                 "TG_API_ID and TG_API_HASH are required. "
                 "Get them from https://my.telegram.org"
             )
+        if self.image_dir:
+            if not os.path.isabs(self.image_dir):
+                raise ValueError("TG_IMAGE_DIR must be an absolute path.")
+            for name in (
+                "image_ttl_seconds", "image_max_bytes", "image_dir_max_bytes",
+                "image_max_concurrent", "image_rate_per_minute",
+            ):
+                if getattr(self, name) < 1:
+                    raise ValueError(f"TG_{name.upper()} must be at least 1.")
+            if self.image_dir_max_bytes < self.image_max_bytes:
+                raise ValueError("TG_IMAGE_DIR_MAX_BYTES must be at least TG_IMAGE_MAX_BYTES.")
         if self.mcp_host not in ("127.0.0.1", "localhost", "::1"):
             logger.warning(
                 "MCP_HOST=%s is not loopback — this server has NO auth and NO TLS. "

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import sys
@@ -26,9 +27,15 @@ async def lifespan(server):
     config.validate()
     reader = TelegramReader(config)
     await reader.connect()
+    sweeper = None
+    if reader.images is not None:
+        reader.images.check()
+        sweeper = asyncio.create_task(reader.images.run_sweeper())
     try:
         yield {"reader": reader}
     finally:
+        if sweeper is not None:
+            sweeper.cancel()
         await reader.disconnect()
 
 
@@ -243,6 +250,49 @@ async def search_topic_messages(
         return _error_response(exc)
 
 
+async def get_message_image(
+    ctx: Context,
+    chat_id: int,
+    message_id: int,
+    topic_id: int | None = None,
+) -> str:
+    """Save the image in one Telegram message to a local file and return its path.
+
+    Accepts photos and image documents (JPEG, PNG, WebP, GIF). Web page
+    previews, stickers, videos and other files are rejected. Nothing is
+    marked as read.
+
+    The file gets a server-generated name in a fixed directory and is deleted
+    at expires_at. The path is only usable by a process on the same host that
+    can read that directory.
+
+    Args:
+        chat_id: The chat ID.
+        message_id: The message ID, e.g. from get_topic_messages where
+            has_media is true and media_type is MessageMediaPhoto or
+            MessageMediaDocument.
+        topic_id: Forum topic ID (from list_topics). Optional. If set, the
+            message must belong to that topic.
+
+    Returns:
+        JSON object with chat_id, topic_id, message_id, media_type,
+        mime_type, size (bytes), width, height, path (absolute) and
+        expires_at.
+    """
+    try:
+        reader = _get_reader(ctx)
+        image = await reader.get_message_image(chat_id, message_id, topic_id)
+        return json.dumps(image.model_dump(mode="json"))
+    except MCPError as exc:
+        return _error_response(exc)
+
+
+# Writes downloaded images to TG_IMAGE_DIR, so it is registered only when that
+# directory is configured. It does not change Telegram state.
+if config.image_dir:
+    mcp.tool(get_message_image, annotations={"readOnlyHint": True})
+
+
 async def mark_read(
     ctx: Context,
     chat_id: int,
@@ -295,6 +345,8 @@ def main():
     config.validate()
     if config.allow_mark_read:
         logger.info("TG_ALLOW_MARK_READ is on: the mark_read tool is enabled")
+    if config.image_dir:
+        logger.info("get_message_image is enabled, saving images to %s", config.image_dir)
     transport = "stdio" if "--stdio" in sys.argv else "http"
     if transport == "http":
         logger.info(

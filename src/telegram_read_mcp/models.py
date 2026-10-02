@@ -68,3 +68,21 @@ class MarkReadResult(BaseModel):
     is_forum: bool
     marked: list[ReadMark] = []
     failed: list[ReadFailure] = []
+
+
+class MessageImage(BaseModel):
+    """An image from a message, saved to the local image directory.
+
+    path is only useful to a client that can read TG_IMAGE_DIR (same host,
+    a user in the directory's group). The file is deleted at expires_at.
+    """
+    chat_id: int
+    topic_id: int | None = None
+    message_id: int
+    media_type: str  # "MessageMediaPhoto" or "MessageMediaDocument"
+    mime_type: str  # detected from the file content
+    size: int  # bytes on disk
+    width: int | None = None
+    height: int | None = None
+    path: str
+    expires_at: datetime

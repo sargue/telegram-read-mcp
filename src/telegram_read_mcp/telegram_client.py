@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from telethon import TelegramClient
 from telethon.tl.types import (
@@ -13,6 +14,18 @@ from telethon.tl.types import (
     MessageService,
     PeerChannel,
     ForumTopic,
+    MessageMediaPhoto,
+    MessageMediaDocument,
+    Photo,
+    PhotoSize,
+    PhotoSizeProgressive,
+    Document,
+    DocumentAttributeImageSize,
+    DocumentAttributeSticker,
+    DocumentAttributeCustomEmoji,
+    DocumentAttributeVideo,
+    DocumentAttributeAnimated,
+    DocumentAttributeAudio,
 )
 from telethon.tl.functions.messages import (
     GetForumTopicsRequest,
@@ -22,6 +35,8 @@ from telethon.tl.functions.messages import (
 from telethon.errors import (
     ChatIdInvalidError,
     ChannelPrivateError,
+    FloodWaitError,
+    PeerIdInvalidError,
     RPCError,
 )
 
@@ -36,6 +51,16 @@ from telegram_read_mcp.errors import (
     INVALID_LIMIT,
     FORUM_ROOT_REJECTED,
     INVALID_MESSAGE_ID,
+    MESSAGE_NOT_FOUND,
+    NO_IMAGE,
+    UNSUPPORTED_IMAGE_FORMAT,
+    IMAGE_DIR_UNAVAILABLE,
+    RATE_LIMITED,
+)
+from telegram_read_mcp.image_store import (
+    ALLOWED_MIME_TYPES,
+    ImageStore,
+    normalize_mime,
 )
 from telegram_read_mcp.models import (
     ChatSummary,
@@ -44,6 +69,7 @@ from telegram_read_mcp.models import (
     MarkReadResult,
     ReadMark,
     ReadFailure,
+    MessageImage,
 )
 
 logger = logging.getLogger(__name__)
@@ -51,6 +77,8 @@ logger = logging.getLogger(__name__)
 MAX_LIMIT = 200
 MAX_SCAN = 5000  # Safety cap for client-side filtered iterations
 MAX_TOPIC_PAGES = 50  # Safety cap when paging all forum topics (100 per page)
+MAX_MESSAGE_ID = 2**31 - 1  # Message IDs are 32-bit in the Telegram API
+DOWNLOAD_TIMEOUT = 120  # seconds for one image download
 
 
 def _clamp_limit(limit: int, default: int = 50) -> int:
@@ -136,6 +164,103 @@ def _build_message(msg, chat_id: int, topic_id: int | None = None) -> MessageSum
     )
 
 
+def _in_topic(msg, topic_id: int) -> bool:
+    """Whether msg belongs to a forum topic.
+
+    The same rule as the client-side filters in _get_topic_messages_filtered
+    and search_topic_messages: reply_to_top_id if set, otherwise
+    reply_to_msg_id (a direct reply to the topic root). For General (id=1),
+    messages with no reply_to also belong.
+    """
+    top_id = None
+    if msg.reply_to:
+        top_id = getattr(msg.reply_to, "reply_to_top_id", None)
+        if top_id is None:
+            top_id = getattr(msg.reply_to, "reply_to_msg_id", None)
+    if topic_id == 1:
+        return top_id is None or top_id == 1
+    return top_id == topic_id or msg.id == topic_id
+
+
+def _largest_photo_size(photo: Photo) -> tuple[PhotoSize | PhotoSizeProgressive | None, int]:
+    """Largest full-size image of a photo and its byte count.
+
+    Inline thumbnails, SVG outlines and video sizes are skipped, so the
+    download is always a real image.
+    """
+    best, best_bytes = None, -1
+    for size in photo.sizes:
+        if isinstance(size, PhotoSize):
+            n = size.size
+        elif isinstance(size, PhotoSizeProgressive) and size.sizes:
+            n = max(size.sizes)
+        else:
+            continue
+        if n > best_bytes:
+            best, best_bytes = size, n
+    return best, best_bytes
+
+
+def _image_source(media) -> tuple:
+    """Pick the image to download from a message's media, or raise MCPError.
+
+    Only a photo or an image document qualifies. Web page previews, games,
+    invoices, stories and other media are rejected even when they carry a
+    photo, so nothing outside the message itself is fetched.
+
+    Returns (Photo or Document, thumb size type or None, declared size,
+    width, height).
+    """
+    if isinstance(media, MessageMediaPhoto):
+        if media.ttl_seconds:
+            raise MCPError(NO_IMAGE, "Self-destructing photos are not supported.")
+        photo = media.photo
+        if not isinstance(photo, Photo):
+            raise MCPError(NO_IMAGE, "The photo is no longer available.")
+        size, n = _largest_photo_size(photo)
+        if size is None:
+            raise MCPError(NO_IMAGE, "The photo has no downloadable image size.")
+        return photo, size.type, n, size.w, size.h
+
+    if isinstance(media, MessageMediaDocument):
+        if media.ttl_seconds:
+            raise MCPError(NO_IMAGE, "Self-destructing media is not supported.")
+        doc = media.document
+        if not isinstance(doc, Document):
+            raise MCPError(NO_IMAGE, "The document is no longer available.")
+        if media.video or media.round or media.voice:
+            raise MCPError(NO_IMAGE, "The document is a video, animation or audio file.")
+        av_kinds = (DocumentAttributeVideo, DocumentAttributeAnimated, DocumentAttributeAudio)
+        width = height = None
+        for attr in doc.attributes:
+            if isinstance(attr, (DocumentAttributeSticker, DocumentAttributeCustomEmoji)):
+                raise MCPError(NO_IMAGE, "Stickers are not supported.")
+            if isinstance(attr, av_kinds):
+                raise MCPError(NO_IMAGE, "The document is a video, animation or audio file.")
+            if isinstance(attr, DocumentAttributeImageSize):
+                width, height = attr.w, attr.h
+        mime = normalize_mime(doc.mime_type)
+        if not mime.startswith("image/"):
+            raise MCPError(NO_IMAGE, f"The document is not an image (type {mime or 'unknown'}).")
+        if mime not in ALLOWED_MIME_TYPES:
+            raise MCPError(
+                UNSUPPORTED_IMAGE_FORMAT,
+                f"Image type {mime} is not supported. Supported: "
+                f"{', '.join(ALLOWED_MIME_TYPES)}.",
+            )
+        return doc, None, doc.size, width, height
+
+    kind = type(media).__name__ if media is not None else "none"
+    raise MCPError(NO_IMAGE, f"The message has no photo or image document (media: {kind}).")
+
+
+def _rpc_error(exc: RPCError, action: str) -> MCPError:
+    """Map a Telegram error to MCPError, keeping flood waits distinct."""
+    if isinstance(exc, FloodWaitError):
+        return MCPError(RATE_LIMITED, f"Telegram rate limit while {action}. Retry in {exc.seconds} s.")
+    return MCPError(TELEGRAM_ERROR, f"Telegram error while {action}: {exc}")
+
+
 class TelegramReader:
     """Telegram client wrapper.
 
@@ -147,6 +272,16 @@ class TelegramReader:
         self._client = TelegramClient(
             cfg.tg_session_path, cfg.tg_api_id, cfg.tg_api_hash
         )
+        self.images: ImageStore | None = None
+        if cfg.image_dir:
+            self.images = ImageStore(
+                cfg.image_dir,
+                ttl_seconds=cfg.image_ttl_seconds,
+                max_bytes=cfg.image_max_bytes,
+                dir_max_bytes=cfg.image_dir_max_bytes,
+                max_concurrent=cfg.image_max_concurrent,
+                rate_per_minute=cfg.image_rate_per_minute,
+            )
 
     async def connect(self) -> None:
         """Connect and verify authorization."""
@@ -483,6 +618,84 @@ class TelegramReader:
                 break
 
         return messages
+
+    async def get_message_image(
+        self,
+        chat_id: int,
+        message_id: int,
+        topic_id: int | None = None,
+    ) -> MessageImage:
+        """Download the image in one message to the image directory.
+
+        Read-only: fetches the message by ID and downloads the photo or image
+        document with upload.getFile. Nothing is marked as read, sent or
+        edited. Accepts MessageMediaPhoto, and MessageMediaDocument when the
+        MIME type is an allowed image type. The file content is checked
+        again after download.
+        """
+        if self.images is None:
+            raise MCPError(IMAGE_DIR_UNAVAILABLE, "Image downloads are disabled. Set TG_IMAGE_DIR.")
+        if not 1 <= message_id <= MAX_MESSAGE_ID:
+            raise MCPError(INVALID_MESSAGE_ID, f"message_id must be a positive message ID, got {message_id}")
+        if topic_id is not None and not 1 <= topic_id <= MAX_MESSAGE_ID:
+            raise MCPError(INVALID_MESSAGE_ID, f"topic_id must be a positive message ID, got {topic_id}")
+
+        async with self.images.slot():
+            try:
+                entity = await self._client.get_entity(chat_id)
+            except (ChatIdInvalidError, ChannelPrivateError, PeerIdInvalidError, ValueError) as exc:
+                raise MCPError(CHAT_NOT_FOUND, f"Chat {chat_id} not found: {exc}")
+            except RPCError as exc:
+                raise _rpc_error(exc, f"getting chat {chat_id}")
+
+            if topic_id is not None and not _is_forum(entity):
+                raise MCPError(NOT_A_FORUM, f"Chat {chat_id} is not a forum supergroup.")
+
+            try:
+                msg = await self._client.get_messages(entity, ids=message_id)
+            except RPCError as exc:
+                raise _rpc_error(exc, f"getting message {message_id}")
+            if msg is None:
+                raise MCPError(MESSAGE_NOT_FOUND, f"Message {message_id} not found in chat {chat_id}.")
+            if topic_id is not None and not _in_topic(msg, topic_id):
+                raise MCPError(
+                    MESSAGE_NOT_FOUND,
+                    f"Message {message_id} is not in topic {topic_id} of chat {chat_id}.",
+                )
+
+            media = getattr(msg, "media", None)
+            source, thumb, declared_size, width, height = _image_source(media)
+            pending = self.images.create(declared_size)
+            try:
+                result = await asyncio.wait_for(
+                    self._client.download_media(source, file=pending, thumb=thumb),
+                    DOWNLOAD_TIMEOUT,
+                )
+                if result is None:
+                    raise MCPError(TELEGRAM_ERROR, "Telegram returned no image data.")
+                path, mime, size, mtime = pending.commit()
+            except RPCError as exc:
+                raise _rpc_error(exc, f"downloading the image in message {message_id}")
+            except TimeoutError:
+                raise MCPError(TELEGRAM_ERROR, f"Image download timed out after {DOWNLOAD_TIMEOUT} s.")
+            finally:
+                pending.discard()  # no-op after a successful commit
+
+        logger.info("Saved image from chat %d message %d (%d bytes)", chat_id, message_id, size)
+        reply_to_top_id = getattr(msg.reply_to, "reply_to_top_id", None) if msg.reply_to else None
+        return MessageImage(
+            chat_id=chat_id,
+            topic_id=topic_id if topic_id is not None else reply_to_top_id,
+            message_id=message_id,
+            media_type=type(media).__name__,
+            mime_type=mime,
+            size=size,
+            width=width,
+            height=height,
+            path=path,
+            expires_at=datetime.fromtimestamp(mtime, timezone.utc)
+            + timedelta(seconds=self.images.ttl_seconds),
+        )
 
     async def mark_read(
         self,
