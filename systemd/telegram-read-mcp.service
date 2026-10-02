@@ -6,6 +6,8 @@ After=network.target
 Type=simple
 User=telegram-mcp
 Group=telegram-mcp
+# Image files are chmod 0640 explicitly, so this umask does not hide them
+# from the image group.
 UMask=0077
 WorkingDirectory=/opt/telegram-read-mcp
 ExecStart=/opt/telegram-read-mcp/.venv/bin/python -m telegram_read_mcp.server
@@ -19,7 +21,9 @@ EnvironmentFile=/opt/telegram-read-mcp/.env
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=/opt/telegram-read-mcp
+# The image directory (TG_IMAGE_DIR) must be listed here. The leading - lets
+# the service start without it.
+ReadWritePaths=/opt/telegram-read-mcp -/var/cache/telegram-read-mcp
 PrivateTmp=true
 
 [Install]

@@ -1,0 +1,9 @@
+# Image directory for get_message_image (TG_IMAGE_DIR).
+# Install as /etc/tmpfiles.d/telegram-read-mcp.conf and apply with
+#   sudo systemd-tmpfiles --create /etc/tmpfiles.d/telegram-read-mcp.conf
+# Owner: the service user, the only one that can write.
+# Group: the users allowed to read the images (the MCP client). The setgid
+# bit (2750) makes new files inherit this group. Others get no access.
+# Age: backstop cleanup by systemd-tmpfiles-clean. The server itself deletes
+# images after TG_IMAGE_TTL_SECONDS.
+d /var/cache/telegram-read-mcp 2750 telegram-mcp telegram-mcp-images 1d
