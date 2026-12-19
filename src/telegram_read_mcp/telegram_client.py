@@ -298,6 +298,22 @@ class TelegramReader:
         await self._client.disconnect()
         logger.info("Telegram client disconnected.")
 
+    async def wait_disconnected(self) -> BaseException | None:
+        """Wait until the client is disconnected for good.
+
+        After a drop, Telethon reconnects on its own up to connection_retries
+        times (5 by default). If those run out, it stays disconnected and every
+        request fails with "Cannot send requests while disconnected".
+
+        Returns the error Telethon gave up with, or None after disconnect().
+        Call only after connect().
+        """
+        try:
+            await self._client.disconnected
+        except Exception as exc:
+            return exc
+        return None
+
     async def list_chats(
         self,
         include_archived: bool = False,

@@ -278,6 +278,8 @@ To run the server as a system service:
 
 Check status with `sudo systemctl status telegram-read-mcp` and follow logs with `journalctl -u telegram-read-mcp -f`.
 
+If the connection to Telegram drops, Telethon reconnects on its own, up to 5 times (its `connection_retries`). If those attempts run out, the server exits with status 75 instead of staying up without Telegram, and the unit's `Restart=on-failure` starts it again 10 s later. While the network is still down, each new start fails to connect and exits with status 1, so systemd keeps retrying until the network is back. Keep `Restart=on-failure` (or `always`) in the unit. Run by hand, or over stdio by an MCP client, the server just ends.
+
 ## Tests
 
 ```bash

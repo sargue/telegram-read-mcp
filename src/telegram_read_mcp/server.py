@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import sys
 from contextlib import asynccontextmanager
 
@@ -20,6 +21,37 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+# Exit status when the Telegram connection is lost for good. EX_TEMPFAIL:
+# a temporary failure, worth restarting.
+EXIT_TELEGRAM_DISCONNECTED = 75
+
+
+async def exit_when_disconnected(reader: TelegramReader) -> None:
+    """Exit the process once Telethon stops trying to reconnect.
+
+    Otherwise the server outlives its Telegram connection: HTTP keeps
+    answering, every tool fails, and nothing restarts it. A non-zero exit
+    lets the service manager (systemd Restart=on-failure) start a new
+    process, which connects again.
+
+    It exits with os._exit, not a graceful shutdown: after a SIGTERM, uvicorn
+    re-raises the signal, and systemd treats death by SIGTERM, like status 0,
+    as a clean exit that Restart=on-failure does not restart.
+    """
+    error = await reader.wait_disconnected()
+    logger.error(
+        "Telegram connection lost and Telethon stopped retrying (%s). "
+        "Exiting with status %d so the service manager restarts the server.",
+        error or "disconnected", EXIT_TELEGRAM_DISCONNECTED,
+    )
+    try:
+        # Saves and closes the session file. Best effort: we exit regardless.
+        await asyncio.wait_for(reader.disconnect(), timeout=5)
+    except Exception:
+        logger.exception("Error closing the Telegram client before exiting")
+    logging.shutdown()
+    os._exit(EXIT_TELEGRAM_DISCONNECTED)
+
 
 @asynccontextmanager
 async def lifespan(server):
@@ -31,9 +63,13 @@ async def lifespan(server):
     if reader.images is not None:
         reader.images.check()
         sweeper = asyncio.create_task(reader.images.run_sweeper())
+    watchdog = asyncio.create_task(exit_when_disconnected(reader))
     try:
         yield {"reader": reader}
     finally:
+        # Cancel before disconnecting, or a normal shutdown would exit with
+        # EXIT_TELEGRAM_DISCONNECTED.
+        watchdog.cancel()
         if sweeper is not None:
             sweeper.cancel()
         await reader.disconnect()
